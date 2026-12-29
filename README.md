@@ -1,131 +1,261 @@
 import SwiftUI
+import RealityKit
+import UIKit
 import Combine
-import AudioToolbox
 
-// MARK: - Player Settings
+// MARK: - Playing Hand
 
-enum MagicHand: String, CaseIterable {
+enum PlayingHand: String, CaseIterable, Identifiable {
     case left = "LEFT HAND"
     case right = "RIGHT HAND"
 
-    var color: Color {
-        self == .left ? .cyan : .pink
-    }
+    var id: String { rawValue }
 }
 
-enum MagicPlayer: String {
-    case kid = "KID"
-    case parent = "PARENT"
+// MARK: - 3D Game Engine
 
-    var color: Color {
-        self == .kid ? .cyan : .orange
-    }
-}
+@MainActor
+final class MagicWorldEngine: ObservableObject {
 
-enum MagicPhase {
-    case ready
-    case playing
-    case roundComplete
-    case finished
-}
-
-// MARK: - Targets
-
-enum MagicTargetType {
-    case normal
-    case golden
-    case surprise
-
-    var color: Color {
-        switch self {
-        case .normal: return .pink
-        case .golden: return .yellow
-        case .surprise: return .purple
-        }
-    }
-
-    var points: Int {
-        switch self {
-        case .normal: return 10
-        case .golden: return 50
-        case .surprise: return 25
-        }
-    }
-}
-
-struct MagicTarget: Identifiable {
-    let id = UUID()
-    var position: CGPoint
-    var type: MagicTargetType
-    var color: Color
-    var age: Double = 0
-    var phase: Double = Double.random(in: 0...6.28)
-}
-
-struct MagicParticle: Identifiable {
-    let id = UUID()
-    var position: CGPoint
-    var velocity: CGVector
-    var color: Color
-    var age: Double = 0
-    var lifetime: Double = 0.65
-}
-
-struct MagicBurst: Identifiable {
-    let id = UUID()
-    var position: CGPoint
-    var color: Color
-    var age: Double = 0
-}
-
-// MARK: - Game Engine
-
-final class MotionXMagicGame: ObservableObject {
-
-    @Published var selectedHand: MagicHand = .right
-    @Published var currentPlayer: MagicPlayer = .kid
-    @Published var phase: MagicPhase = .ready
-
-    @Published var kidScore = 0
-    @Published var parentScore = 0
     @Published var score = 0
-    @Published var combo = 0
-    @Published var timeRemaining = 30.0
+    @Published var isPlaying = false
+    @Published var selectedHand: PlayingHand = .right
 
-    @Published var targets: [MagicTarget] = []
-    @Published var particles: [MagicParticle] = []
-    @Published var bursts: [MagicBurst] = []
+    let arView: ARView
 
-    @Published var handPosition: CGPoint?
+    private let world = AnchorEntity(world: .zero)
 
-    private var elapsed = 0.0
-    private var spawnClock = 0.0
-    private var lastHit = -10.0
+    private let balloon: ModelEntity
+    private let cursor: ModelEntity
+
+    private var balloonBasePosition = SIMD3<Float>(0, 0, 0)
+
+    private var elapsed: Float = 0
     private var previousHand: CGPoint?
 
-    // MARK: - Start Family Battle
+    private var hitCooldown: Float = 0
 
-    func startRound() {
+    init() {
+
+        // Non-AR mode prevents RealityKit from
+        // taking over the iPhone camera.
+
+        arView = ARView(
+            frame: .zero,
+            cameraMode: .nonAR,
+            automaticallyConfigureSession: false
+        )
+
+        arView.environment.background = .color(
+            UIColor(
+                red: 0.055,
+                green: 0.09,
+                blue: 0.19,
+                alpha: 1
+            )
+        )
+
+        // Create 3D balloon.
+
+        let balloonMaterial = SimpleMaterial(
+            color: UIColor.systemPink,
+            roughness: 0.12,
+            isMetallic: true
+        )
+
+        balloon = ModelEntity(
+            mesh: .generateSphere(radius: 0.38),
+            materials: [balloonMaterial]
+        )
+
+        // Create magical hand cursor.
+
+        let cursorMaterial = SimpleMaterial(
+            color: UIColor.systemCyan,
+            roughness: 0.08,
+            isMetallic: true
+        )
+
+        cursor = ModelEntity(
+            mesh: .generateSphere(radius: 0.14),
+            materials: [cursorMaterial]
+        )
+
+        configureWorld()
+    }
+
+    // MARK: - Build 3D Environment
+
+    private func configureWorld() {
+
+        arView.scene.addAnchor(world)
+
+        // Virtual camera
+
+        let camera = PerspectiveCamera()
+
+        camera.position = SIMD3<Float>(0, 0, 4.5)
+
+        camera.look(
+            at: SIMD3<Float>(0, 0, 0),
+            from: SIMD3<Float>(0, 0, 4.5),
+            relativeTo: nil
+        )
+
+        world.addChild(camera)
+
+        // Main light
+
+        let mainLight = DirectionalLight()
+
+        mainLight.light.color = .white
+        mainLight.light.intensity = 2500
+
+        mainLight.position = SIMD3<Float>(2, 4, 4)
+
+        mainLight.look(
+            at: SIMD3<Float>(0, 0, 0),
+            from: SIMD3<Float>(2, 4, 4),
+            relativeTo: nil
+        )
+
+        world.addChild(mainLight)
+
+        // Coloured accent light
+
+        let accentLight = PointLight()
+
+        accentLight.light.color = .systemPink
+        accentLight.light.intensity = 1800
+        accentLight.light.attenuationRadius = 8
+
+        accentLight.position = SIMD3<Float>(-2, 1, 2)
+
+        world.addChild(accentLight)
+
+        // Ground platform
+
+        let groundMaterial = SimpleMaterial(
+            color: UIColor(
+                red: 0.12,
+                green: 0.42,
+                blue: 0.48,
+                alpha: 1
+            ),
+            roughness: 0.25,
+            isMetallic: true
+        )
+
+        let ground = ModelEntity(
+            mesh: .generateBox(
+                width: 6,
+                height: 0.12,
+                depth: 3
+            ),
+            materials: [groundMaterial]
+        )
+
+        ground.position = SIMD3<Float>(0, -1.9, -0.8)
+
+        world.addChild(ground)
+
+        // Decorative floating spheres
+
+        let colours: [UIColor] = [
+            .systemYellow,
+            .systemPurple,
+            .systemTeal,
+            .systemOrange,
+            .systemGreen
+        ]
+
+        for index in 0..<12 {
+
+            let colour = colours[index % colours.count]
+
+            let material = SimpleMaterial(
+                color: colour,
+                roughness: 0.2,
+                isMetallic: true
+            )
+
+            let decoration = ModelEntity(
+                mesh: .generateSphere(radius: 0.08),
+                materials: [material]
+            )
+
+            let angle = Float(index) * .pi * 2 / 12
+
+            decoration.position = SIMD3<Float>(
+                cos(angle) * 2.5,
+                sin(angle) * 1.7,
+                -1.2
+            )
+
+            world.addChild(decoration)
+        }
+
+        // Balloon
+
+        world.addChild(balloon)
+
+        // Magical controller
+
+        cursor.position = SIMD3<Float>(0, -3, 0.5)
+
+        world.addChild(cursor)
+
+        spawnBalloon()
+    }
+
+    // MARK: - Start Game
+
+    func startGame() {
 
         score = 0
-        combo = 0
         elapsed = 0
-        spawnClock = 0
-        lastHit = -10
-
-        timeRemaining = 30
-
-        targets.removeAll()
-        particles.removeAll()
-        bursts.removeAll()
-
+        hitCooldown = 0
         previousHand = nil
 
-        phase = .playing
+        isPlaying = true
 
-        for _ in 0..<5 {
-            spawnTarget()
-        }
+        spawnBalloon()
+    }
+
+    // MARK: - Spawn Balloon
+
+    private func spawnBalloon() {
+
+        let x = Float.random(in: -1.15...1.15)
+        let y = Float.random(in: -1.0...1.0)
+
+        balloonBasePosition = SIMD3<Float>(
+            x,
+            y,
+            0
+        )
+
+        balloon.position = balloonBasePosition
+        balloon.scale = SIMD3<Float>(repeating: 1)
+
+        let colours: [UIColor] = [
+            .systemPink,
+            .systemYellow,
+            .systemPurple,
+            .systemGreen,
+            .systemOrange,
+            .systemCyan
+        ]
+
+        let colour = colours.randomElement() ?? .systemPink
+
+        balloon.model?.materials = [
+            SimpleMaterial(
+                color: colour,
+                roughness: 0.12,
+                isMetallic: true
+            )
+        ]
     }
 
     // MARK: - Hand Tracking
@@ -133,825 +263,199 @@ final class MotionXMagicGame: ObservableObject {
     func updateHand(_ point: CGPoint?) {
 
         guard let point else {
-            handPosition = nil
             previousHand = nil
+            cursor.position.y = -3
             return
         }
 
-        let corrected = CGPoint(
-            x: min(max(point.x, 0), 1),
-            y: min(max(1 - point.y, 0), 1)
+        // Input uses normalized coordinates.
+        // Vision Y increases upward.
+
+        let x = Float(point.x) * 3.2 - 1.6
+        let y = Float(point.y) * 3.6 - 1.8
+
+        cursor.position = SIMD3<Float>(
+            x,
+            y,
+            0.5
         )
 
-        previousHand = handPosition
-        handPosition = corrected
+        guard isPlaying else {
+            previousHand = point
+            return
+        }
+
+        guard let previous = previousHand else {
+            previousHand = point
+            return
+        }
+
+        let movement = hypot(
+            point.x - previous.x,
+            point.y - previous.y
+        )
+
+        previousHand = point
+
+        // Require actual movement to pop.
+
+        guard movement > 0.012 else {
+            return
+        }
+
+        guard hitCooldown <= 0 else {
+            return
+        }
+
+        let dx = cursor.position.x - balloon.position.x
+        let dy = cursor.position.y - balloon.position.y
+
+        let distance = sqrt(dx * dx + dy * dy)
+
+        if distance < 0.55 {
+            popBalloon()
+        }
     }
 
-    // MARK: - Game Loop
+    // MARK: - Balloon Explosion
 
-    func update(deltaTime: Double) {
+    private func popBalloon() {
+
+        hitCooldown = 0.35
+
+        score += 10
+
+        let explosionPosition = balloon.position
+
+        balloon.scale = SIMD3<Float>(repeating: 0.001)
+
+        createExplosion(at: explosionPosition)
+
+        spawnBalloon()
+    }
+
+    // MARK: - 3D Explosion
+
+    private func createExplosion(
+        at position: SIMD3<Float>
+    ) {
+
+        let colours: [UIColor] = [
+            .systemYellow,
+            .systemPink,
+            .systemCyan,
+            .systemGreen,
+            .white
+        ]
+
+        for _ in 0..<28 {
+
+            let colour = colours.randomElement() ?? .white
+
+            let material = SimpleMaterial(
+                color: colour,
+                isMetallic: true
+            )
+
+            let particle = ModelEntity(
+                mesh: .generateSphere(radius: 0.045),
+                materials: [material]
+            )
+
+            particle.position = position
+
+            world.addChild(particle)
+
+            let direction = SIMD3<Float>(
+                Float.random(in: -1...1),
+                Float.random(in: -1...1),
+                Float.random(in: -1...1)
+            )
+
+            let destination = position + direction * 1.2
+
+            var transform = particle.transform
+
+            transform.translation = destination
+            transform.scale = SIMD3<Float>(repeating: 0.01)
+
+            particle.move(
+                to: transform,
+                relativeTo: world,
+                duration: 0.55,
+                timingFunction: .easeOut
+            )
+
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + 0.6
+            ) {
+                particle.removeFromParent()
+            }
+        }
+    }
+
+    // MARK: - Game Update
+
+    func update(deltaTime: Float) {
+
+        guard isPlaying else {
+            return
+        }
 
         let dt = min(max(deltaTime, 0), 0.1)
 
-        updateParticles(dt)
-
-        guard phase == .playing else {
-            return
-        }
-
         elapsed += dt
-        spawnClock += dt
 
-        timeRemaining = max(
+        hitCooldown = max(
             0,
-            timeRemaining - dt
+            hitCooldown - dt
         )
 
-        if timeRemaining <= 0 {
-            finishRound()
-            return
-        }
+        // Floating balloon animation
 
-        // Faster targets as the round progresses.
+        balloon.position = SIMD3<Float>(
+            balloonBasePosition.x +
+                sin(elapsed * 1.3) * 0.18,
 
-        let spawnInterval = max(
-            0.35,
-            0.85 - elapsed * 0.012
+            balloonBasePosition.y +
+                sin(elapsed * 2.1) * 0.15,
+
+            balloonBasePosition.z
         )
 
-        if spawnClock >= spawnInterval {
-            spawnClock = 0
+        // Balloon rotation
 
-            if targets.count < 9 {
-                spawnTarget()
-            }
-        }
+        balloon.orientation = simd_quatf(
+            angle: elapsed * 0.35,
+            axis: SIMD3<Float>(0, 1, 0)
+        )
+    }
+}
 
-        // Floating animation.
+// MARK: - RealityKit SwiftUI Wrapper
 
-        for index in targets.indices {
+struct MagicWorld3DView: UIViewRepresentable {
 
-            targets[index].age += dt
+    @ObservedObject var engine: MagicWorldEngine
 
-            targets[index].position.y -= CGFloat(dt * 0.025)
-
-            targets[index].position.x += CGFloat(
-                sin(
-                    targets[index].age * 2 +
-                    targets[index].phase
-                ) * dt * 0.012
-            )
-        }
-
-        targets.removeAll {
-            $0.age > 9 ||
-            $0.position.y < 0.08
-        }
-
-        guard let hand = handPosition else {
-            return
-        }
-
-        var popped = Set<UUID>()
-
-        for target in targets {
-
-            let distance = distanceToTarget(
-                target.position,
-                hand: hand
-            )
-
-            // A small collision radius makes the game
-            // forgiving for children.
-
-            if distance < 0.085 {
-
-                popped.insert(target.id)
-                popTarget(target)
-            }
-        }
-
-        targets.removeAll {
-            popped.contains($0.id)
-        }
+    func makeUIView(context: Context) -> ARView {
+        engine.arView
     }
 
-    // MARK: - Target Spawning
-
-    private func spawnTarget() {
-
-        let random = Int.random(in: 0..<100)
-
-        let type: MagicTargetType
-
-        if random < 12 {
-            type = .golden
-        } else if random < 25 {
-            type = .surprise
-        } else {
-            type = .normal
-        }
-
-        let colors: [Color] = [
-            .pink,
-            .cyan,
-            .green,
-            .orange,
-            .purple
-        ]
-
-        let target = MagicTarget(
-            position: CGPoint(
-                x: CGFloat.random(in: 0.16...0.84),
-                y: CGFloat.random(in: 0.25...0.85)
-            ),
-            type: type,
-            color: type == .normal
-                ? colors.randomElement() ?? .pink
-                : type.color
-        )
-
-        targets.append(target)
-    }
-
-    // MARK: - Collision
-
-    private func distanceToTarget(
-        _ target: CGPoint,
-        hand: CGPoint
-    ) -> CGFloat {
-
-        let dx = target.x - hand.x
-        let dy = target.y - hand.y
-
-        return sqrt(dx * dx + dy * dy)
-    }
-
-    // MARK: - Pop Target
-
-    private func popTarget(_ target: MagicTarget) {
-
-        if elapsed - lastHit < 1.4 {
-            combo += 1
-        } else {
-            combo = 1
-        }
-
-        lastHit = elapsed
-
-        let multiplier = min(
-            5,
-            1 + (combo - 1) / 3
-        )
-
-        score += target.type.points * multiplier
-
-        createExplosion(
-            position: target.position,
-            color: target.color
-        )
-
-        AudioServicesPlaySystemSound(1104)
-    }
-
-    // MARK: - Particle Explosion
-
-    private func createExplosion(
-        position: CGPoint,
-        color: Color
+    func updateUIView(
+        _ uiView: ARView,
+        context: Context
     ) {
-
-        bursts.append(
-            MagicBurst(
-                position: position,
-                color: color
-            )
-        )
-
-        for _ in 0..<24 {
-
-            let angle = Double.random(
-                in: 0...(Double.pi * 2)
-            )
-
-            let speed = Double.random(
-                in: 0.15...0.55
-            )
-
-            particles.append(
-                MagicParticle(
-                    position: position,
-                    velocity: CGVector(
-                        dx: cos(angle) * speed,
-                        dy: sin(angle) * speed
-                    ),
-                    color: color,
-                    lifetime: Double.random(
-                        in: 0.35...0.85
-                    )
-                )
-            )
-        }
-    }
-
-    // MARK: - Particle Updates
-
-    private func updateParticles(_ dt: Double) {
-
-        for index in particles.indices {
-
-            particles[index].age += dt
-
-            particles[index].position.x +=
-                particles[index].velocity.dx * dt
-
-            particles[index].position.y +=
-                particles[index].velocity.dy * dt
-        }
-
-        particles.removeAll {
-            $0.age >= $0.lifetime
-        }
-
-        for index in bursts.indices {
-            bursts[index].age += dt
-        }
-
-        bursts.removeAll {
-            $0.age > 0.5
-        }
-    }
-
-    // MARK: - Family Battle
-
-    private func finishRound() {
-
-        if currentPlayer == .kid {
-
-            kidScore = score
-            phase = .roundComplete
-
-        } else {
-
-            parentScore = score
-            phase = .finished
-        }
-    }
-
-    func nextPlayer() {
-
-        currentPlayer = .parent
-        selectedHand = .right
-        handPosition = nil
-        previousHand = nil
-
-        phase = .ready
-    }
-
-    func restartBattle() {
-
-        currentPlayer = .kid
-
-        kidScore = 0
-        parentScore = 0
-
-        score = 0
-        combo = 0
-        timeRemaining = 30
-
-        selectedHand = .right
-
-        handPosition = nil
-        previousHand = nil
-
-        targets.removeAll()
-        particles.removeAll()
-        bursts.removeAll()
-
-        phase = .ready
-    }
-
-    var winnerText: String {
-
-        if kidScore > parentScore {
-            return "KID WINS!"
-        }
-
-        if parentScore > kidScore {
-            return "PARENT WINS!"
-        }
-
-        return "IT'S A TIE!"
+        // RealityKit renders continuously.
     }
 }
 
-// MARK: - Game View
-
-struct MotionXGameView: View {
-
-    @ObservedObject var game: MotionXMagicGame
-
-    var body: some View {
-
-        GeometryReader { geometry in
-
-            let size = geometry.size
-
-            ZStack {
-
-                // Magical sky.
-
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.12, green: 0.28, blue: 0.75),
-                        Color(red: 0.35, green: 0.16, blue: 0.72),
-                        Color(red: 0.90, green: 0.36, blue: 0.65)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-
-                // Magical atmosphere.
-
-                Circle()
-                    .fill(.cyan.opacity(0.35))
-                    .frame(width: 260, height: 260)
-                    .blur(radius: 65)
-                    .position(
-                        x: size.width * 0.2,
-                        y: size.height * 0.25
-                    )
-
-                Circle()
-                    .fill(.yellow.opacity(0.25))
-                    .frame(width: 300, height: 300)
-                    .blur(radius: 70)
-                    .position(
-                        x: size.width * 0.8,
-                        y: size.height * 0.7
-                    )
-
-                // Decorative stars.
-
-                ForEach(0..<35, id: \.self) { index in
-
-                    Image(systemName: "sparkle")
-                        .font(
-                            .system(
-                                size: CGFloat(7 + index % 9)
-                            )
-                        )
-                        .foregroundColor(
-                            .white.opacity(0.35)
-                        )
-                        .position(
-                            x: size.width *
-                                CGFloat((index * 37 % 100)) / 100,
-                            y: size.height *
-                                CGFloat((index * 61 % 100)) / 100
-                        )
-                }
-
-                // Balloons.
-
-                ForEach(game.targets) { target in
-
-                    magicBalloon(target)
-                        .position(
-                            x: target.position.x * size.width,
-                            y: target.position.y * size.height
-                        )
-                }
-
-                // Shockwaves.
-
-                ForEach(game.bursts) { burst in
-
-                    Circle()
-                        .stroke(
-                            burst.color.opacity(
-                                max(0, 1 - burst.age * 2)
-                            ),
-                            lineWidth: 5
-                        )
-                        .frame(
-                            width: 20 + burst.age * 280,
-                            height: 20 + burst.age * 280
-                        )
-                        .shadow(
-                            color: burst.color,
-                            radius: 15
-                        )
-                        .position(
-                            x: burst.position.x * size.width,
-                            y: burst.position.y * size.height
-                        )
-                }
-
-                // Magical particles.
-
-                ForEach(game.particles) { particle in
-
-                    Image(systemName: "sparkle")
-                        .font(.system(size: 12))
-                        .foregroundColor(particle.color)
-                        .shadow(
-                            color: particle.color,
-                            radius: 8
-                        )
-                        .opacity(
-                            max(
-                                0,
-                                1 - particle.age / particle.lifetime
-                            )
-                        )
-                        .position(
-                            x: particle.position.x * size.width,
-                            y: particle.position.y * size.height
-                        )
-                }
-
-                // Selected hand cursor.
-
-                if let hand = game.handPosition {
-
-                    magicCursor
-                        .position(
-                            x: hand.x * size.width,
-                            y: hand.y * size.height
-                        )
-                }
-
-                // Combo notification.
-
-                if game.phase == .playing &&
-                   game.combo >= 3 {
-
-                    VStack {
-
-                        Text("✨ \(game.combo) HIT COMBO!")
-                            .font(.title2.bold())
-                            .foregroundColor(.yellow)
-                            .shadow(
-                                color: .orange,
-                                radius: 12
-                            )
-
-                        Spacer()
-                    }
-                    .padding(.top, 20)
-                }
-
-                // Menus.
-
-                if game.phase != .playing {
-                    gameMenu
-                }
-            }
-            .frame(
-                width: size.width,
-                height: size.height
-            )
-            .clipped()
-        }
-        .clipShape(
-            RoundedRectangle(cornerRadius: 20)
-        )
-    }
-
-    // MARK: - Balloon Graphics
-
-    private func magicBalloon(
-        _ target: MagicTarget
-    ) -> some View {
-
-        VStack(spacing: 0) {
-
-            ZStack {
-
-                Ellipse()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                .white,
-                                target.color.opacity(0.9),
-                                target.color
-                            ],
-                            center: .topLeading,
-                            startRadius: 0,
-                            endRadius: 75
-                        )
-                    )
-                    .frame(width: 76, height: 88)
-
-                Ellipse()
-                    .stroke(
-                        .white.opacity(0.7),
-                        lineWidth: 2
-                    )
-                    .frame(width: 76, height: 88)
-
-                // Friendly face.
-
-                if target.type == .normal {
-
-                    HStack(spacing: 13) {
-
-                        Circle()
-                            .fill(.black.opacity(0.7))
-                            .frame(width: 6, height: 8)
-
-                        Circle()
-                            .fill(.black.opacity(0.7))
-                            .frame(width: 6, height: 8)
-                    }
-                    .offset(y: -3)
-
-                    Image(systemName: "mouth")
-                        .font(.system(size: 15))
-                        .foregroundColor(.black.opacity(0.6))
-                        .offset(y: 13)
-                }
-
-                if target.type == .golden {
-
-                    Image(systemName: "star.fill")
-                        .font(.system(size: 30))
-                        .foregroundColor(.orange)
-                        .shadow(color: .yellow, radius: 12)
-                }
-
-                if target.type == .surprise {
-
-                    Image(systemName: "gift.fill")
-                        .font(.system(size: 26))
-                        .foregroundColor(.white)
-                }
-            }
-
-            Image(systemName: "triangle.fill")
-                .font(.system(size: 12))
-                .foregroundColor(target.color)
-                .rotationEffect(.degrees(180))
-
-            Rectangle()
-                .fill(.white.opacity(0.6))
-                .frame(width: 1, height: 15)
-        }
-        .shadow(
-            color: target.color.opacity(0.9),
-            radius: 18
-        )
-    }
-
-    // MARK: - Magic Hand Cursor
-
-    private var magicCursor: some View {
-
-        ZStack {
-
-            Circle()
-                .fill(
-                    game.selectedHand.color.opacity(0.15)
-                )
-                .frame(width: 105, height: 105)
-
-            Circle()
-                .stroke(
-                    game.selectedHand.color,
-                    lineWidth: 3
-                )
-                .frame(width: 76, height: 76)
-                .shadow(
-                    color: game.selectedHand.color,
-                    radius: 15
-                )
-
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            .white,
-                            game.selectedHand.color,
-                            .clear
-                        ],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: 30
-                    )
-                )
-                .frame(width: 52, height: 52)
-
-            Image(systemName: "sparkles")
-                .font(.system(size: 23))
-                .foregroundColor(.white)
-                .shadow(color: .white, radius: 10)
-        }
-    }
-
-    // MARK: - Menus
-
-    private var gameMenu: some View {
-
-        VStack(spacing: 15) {
-
-            Text("✨ MOTION X ✨")
-                .font(.system(size: 28, weight: .black))
-                .foregroundColor(.yellow)
-                .shadow(color: .orange, radius: 10)
-
-            Text("MAGIC MAYHEM")
-                .font(.system(size: 29, weight: .black))
-                .foregroundColor(.white)
-                .shadow(color: .purple, radius: 12)
-
-            if game.phase == .finished {
-
-                Text("🏆 \(game.winnerText)")
-                    .font(.title.bold())
-                    .foregroundColor(.yellow)
-
-                HStack(spacing: 20) {
-
-                    scoreCard(
-                        title: "KID",
-                        score: game.kidScore,
-                        color: .cyan
-                    )
-
-                    scoreCard(
-                        title: "PARENT",
-                        score: game.parentScore,
-                        color: .orange
-                    )
-                }
-
-                Button {
-                    game.restartBattle()
-                } label: {
-
-                    menuButton("PLAY AGAIN")
-                }
-
-            } else if game.phase == .roundComplete {
-
-                Text("🌟 AMAZING JOB!")
-                    .font(.title2.bold())
-                    .foregroundColor(.yellow)
-
-                Text("KID SCORE: \(game.kidScore)")
-                    .font(.title.bold())
-                    .foregroundColor(.white)
-
-                Text("NOW IT'S PARENT'S TURN!")
-                    .font(.headline)
-                    .foregroundColor(.cyan)
-
-                Button {
-                    game.nextPlayer()
-                } label: {
-
-                    menuButton("PARENT'S TURN")
-                }
-
-            } else {
-
-                Text(
-                    game.currentPlayer == .kid
-                    ? "🌈 KID'S TURN"
-                    : "⚡ PARENT'S TURN"
-                )
-                .font(.title2.bold())
-                .foregroundColor(game.currentPlayer.color)
-
-                Text("CHOOSE YOUR HAND")
-                    .font(.caption.bold())
-                    .foregroundColor(.white)
-
-                HStack(spacing: 12) {
-
-                    ForEach(
-                        MagicHand.allCases,
-                        id: \.self
-                    ) { hand in
-
-                        Button {
-
-                            game.selectedHand = hand
-
-                        } label: {
-
-                            VStack(spacing: 8) {
-
-                                Image(
-                                    systemName: "hand.raised.fill"
-                                )
-                                .font(.system(size: 25))
-
-                                Text(hand.rawValue)
-                                    .font(.caption.bold())
-                            }
-                            .foregroundColor(
-                                game.selectedHand == hand
-                                ? .black
-                                : hand.color
-                            )
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(
-                                game.selectedHand == hand
-                                ? hand.color
-                                : Color.black.opacity(0.35)
-                            )
-                            .clipShape(
-                                RoundedRectangle(cornerRadius: 14)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14)
-                                    .stroke(
-                                        hand.color,
-                                        lineWidth: 2
-                                    )
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Text("POP BALLOONS • COLLECT STARS")
-                    .font(.caption2.bold())
-                    .foregroundColor(.white)
-
-                Text("30 SECOND CHALLENGE")
-                    .font(.caption.bold())
-                    .foregroundColor(.yellow)
-
-                Button {
-                    game.startRound()
-                } label: {
-
-                    menuButton("START GAME")
-                }
-            }
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            Color(red: 0.04, green: 0.04, blue: 0.15)
-                .opacity(0.94)
-        )
-    }
-
-    private func scoreCard(
-        title: String,
-        score: Int,
-        color: Color
-    ) -> some View {
-
-        VStack(spacing: 8) {
-
-            Text(title)
-                .font(.caption.bold())
-
-            Text("\(score)")
-                .font(.system(size: 28, weight: .black))
-        }
-        .foregroundColor(color)
-        .frame(maxWidth: .infinity)
-        .padding()
-        .background(color.opacity(0.12))
-        .clipShape(
-            RoundedRectangle(cornerRadius: 14)
-        )
-    }
-
-    private func menuButton(
-        _ title: String
-    ) -> some View {
-
-        Text(title)
-            .font(.headline.bold())
-            .foregroundColor(.black)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 15)
-            .background(
-                LinearGradient(
-                    colors: [.yellow, .orange],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-            )
-            .clipShape(Capsule())
-            .shadow(color: .orange, radius: 12)
-    }
-}
-
-//content view 
+//file 2 
 
 struct ContentView: View {
 
     @StateObject private var tracker = MotionTracker()
-    @StateObject private var game = MotionXMagicGame()
+    @StateObject private var game = MagicWorldEngine()
 
     private let timer = Timer.publish(
         every: 0.05,
@@ -965,32 +469,84 @@ struct ContentView: View {
 
             Color.black.ignoresSafeArea()
 
-            VStack(spacing: 8) {
-
-                // MARK: - Scoreboard
+            VStack(spacing: 10) {
 
                 HStack {
 
                     Text("✨ MOTION X")
                         .font(.headline.bold())
-                        .foregroundColor(.yellow)
+                        .foregroundColor(.cyan)
 
                     Spacer()
 
-                    Text("⭐ \(game.score)")
+                    Text("SCORE: \(game.score)")
+                        .font(.headline.bold())
                         .foregroundColor(.yellow)
-
-                    Text("⏱ \(Int(ceil(game.timeRemaining)))")
-                        .foregroundColor(.white)
                 }
 
-                // MARK: - Main Game
-
-                MotionXGameView(game: game)
+                MagicWorld3DView(engine: game)
                     .frame(maxWidth: .infinity)
                     .frame(maxHeight: .infinity)
+                    .clipShape(
+                        RoundedRectangle(cornerRadius: 18)
+                    )
 
-                // MARK: - Camera Controller
+                if !game.isPlaying {
+
+                    VStack(spacing: 12) {
+
+                        Text("CHOOSE YOUR HAND")
+                            .font(.headline)
+                            .foregroundColor(.white)
+
+                        HStack(spacing: 12) {
+
+                            ForEach(PlayingHand.allCases) { hand in
+
+                                Button {
+
+                                    game.selectedHand = hand
+
+                                } label: {
+
+                                    Text(hand.rawValue)
+                                        .font(.caption.bold())
+                                        .foregroundColor(
+                                            game.selectedHand == hand
+                                            ? .black
+                                            : .white
+                                        )
+                                        .frame(maxWidth: .infinity)
+                                        .padding(12)
+                                        .background(
+                                            game.selectedHand == hand
+                                            ? Color.cyan
+                                            : Color.gray.opacity(0.4)
+                                        )
+                                        .clipShape(
+                                            RoundedRectangle(cornerRadius: 12)
+                                        )
+                                }
+                            }
+                        }
+
+                        Button {
+
+                            game.startGame()
+
+                        } label: {
+
+                            Text("START MAGIC WORLD")
+                                .font(.headline.bold())
+                                .foregroundColor(.black)
+                                .frame(maxWidth: .infinity)
+                                .padding(15)
+                                .background(Color.yellow)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    .padding()
+                }
 
                 HStack(spacing: 12) {
 
@@ -999,31 +555,20 @@ struct ContentView: View {
                         joints: tracker.joints,
                         imageSize: tracker.imageSize
                     )
-                    .frame(width: 110, height: 145)
+                    .frame(width: 95, height: 125)
                     .clipShape(
                         RoundedRectangle(cornerRadius: 12)
                     )
 
-                    VStack(
-                        alignment: .leading,
-                        spacing: 8
-                    ) {
+                    VStack(alignment: .leading, spacing: 8) {
 
-                        Text("MAGIC CONTROLLER")
+                        Text("LIVE MOTION TRACKING")
                             .font(.caption.bold())
-                            .foregroundColor(.yellow)
-
-                        Text(game.currentPlayer.rawValue)
-                            .font(.headline.bold())
-                            .foregroundColor(
-                                game.currentPlayer.color
-                            )
+                            .foregroundColor(.cyan)
 
                         Text(game.selectedHand.rawValue)
-                            .font(.subheadline.bold())
-                            .foregroundColor(
-                                game.selectedHand.color
-                            )
+                            .font(.headline)
+                            .foregroundColor(.yellow)
 
                         Text(tracker.gesture)
                             .font(.caption)
@@ -1036,7 +581,7 @@ struct ContentView: View {
 
                     Spacer()
                 }
-                .frame(height: 145)
+                .frame(height: 125)
             }
             .padding()
         }
@@ -1080,3 +625,4 @@ struct ContentView: View {
         }
     }
 }
+
