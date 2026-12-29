@@ -657,3 +657,470 @@ final class CameraPreview: UIView {
 #Preview {
     ContentView()
 }
+
+//game
+
+import SwiftUI
+import Combine
+
+// MARK: - Obstacle
+
+struct GameObstacle: Identifiable {
+
+    let id = UUID()
+
+    var lane: Int
+    var position: CGFloat
+    var type: ObstacleType
+    var checked = false
+}
+
+enum ObstacleType: CaseIterable {
+
+    case block
+    case jump
+    case duck
+
+    var color: Color {
+        switch self {
+        case .block: return .red
+        case .jump: return .orange
+        case .duck: return .purple
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .block: return "xmark"
+        case .jump: return "arrow.up"
+        case .duck: return "arrow.down"
+        }
+    }
+}
+
+// MARK: - Game Engine
+
+final class MotionXGameEngine: ObservableObject {
+
+    @Published var score = 0
+    @Published var lives = 3
+    @Published var playerLane = 1
+    @Published var obstacles: [GameObstacle] = []
+
+    @Published var isPlaying = false
+    @Published var isGameOver = false
+
+    @Published var playerAction = "RUNNING"
+
+    private var spawnTimer: Double = 0
+    private var elapsedTime: Double = 0
+    private var actionTime: Double = 0
+
+    private var currentAction = "RUNNING"
+
+    func startGame() {
+
+        score = 0
+        lives = 3
+        playerLane = 1
+
+        obstacles = []
+
+        spawnTimer = 0
+        elapsedTime = 0
+        actionTime = 0
+
+        currentAction = "RUNNING"
+        playerAction = "RUNNING"
+
+        isGameOver = false
+        isPlaying = true
+    }
+
+    func updateGesture(_ gesture: String) {
+
+        guard isPlaying else {
+            return
+        }
+
+        let previousAction = currentAction
+
+        if gesture.contains("SQUAT") {
+
+            currentAction = "DUCK"
+
+        } else if gesture.contains("BOTH HANDS") ||
+                    gesture.contains("SPECIAL POWER") {
+
+            currentAction = "JUMP"
+
+        } else if gesture.contains("LEFT HAND") {
+
+            currentAction = "LEFT"
+
+        } else if gesture.contains("RIGHT HAND") {
+
+            currentAction = "RIGHT"
+
+        } else {
+
+            currentAction = "RUNNING"
+        }
+
+        playerAction = currentAction
+
+        switch currentAction {
+
+        case "LEFT":
+            playerLane = 0
+
+        case "RIGHT":
+            playerLane = 2
+
+        case "RUNNING":
+            playerLane = 1
+
+        default:
+            break
+        }
+
+        if previousAction != currentAction {
+            actionTime = 0
+        }
+    }
+
+    // MARK: - Game Loop
+
+    func update(deltaTime: Double) {
+
+        guard isPlaying else {
+            return
+        }
+
+        let dt = min(max(deltaTime, 0), 0.1)
+
+        elapsedTime += dt
+        spawnTimer += dt
+        actionTime += dt
+
+        // Difficulty increases gradually.
+
+        let speed = min(
+            0.22 + elapsedTime * 0.002,
+            0.48
+        )
+
+        let spawnInterval = max(
+            0.75,
+            1.7 - elapsedTime * 0.006
+        )
+
+        if spawnTimer >= spawnInterval {
+
+            spawnTimer = 0
+            spawnObstacle()
+        }
+
+        for index in obstacles.indices {
+
+            obstacles[index].position += CGFloat(speed * dt)
+        }
+
+        // Collision line is at 85% of game height.
+
+        for index in obstacles.indices {
+
+            if obstacles[index].checked {
+                continue
+            }
+
+            if obstacles[index].position >= 0.85 {
+
+                obstacles[index].checked = true
+
+                let obstacle = obstacles[index]
+
+                if obstacle.lane == playerLane {
+
+                    var avoided = false
+
+                    switch obstacle.type {
+
+                    case .block:
+                        avoided = false
+
+                    case .jump:
+                        avoided = currentAction == "JUMP"
+
+                    case .duck:
+                        avoided = currentAction == "DUCK"
+                    }
+
+                    if !avoided {
+
+                        lives -= 1
+
+                        if lives <= 0 {
+
+                            lives = 0
+                            isPlaying = false
+                            isGameOver = true
+                        }
+
+                    } else {
+
+                        score += 10
+                    }
+
+                } else {
+
+                    score += 10
+                }
+            }
+        }
+
+        obstacles.removeAll {
+            $0.position > 1.15
+        }
+    }
+
+    // MARK: - Generate Obstacles
+
+    private func spawnObstacle() {
+
+        let lane = Int.random(in: 0...2)
+
+        let type = ObstacleType.allCases.randomElement() ?? .block
+
+        let obstacle = GameObstacle(
+            lane: lane,
+            position: -0.12,
+            type: type
+        )
+
+        obstacles.append(obstacle)
+    }
+}
+
+// MARK: - Game Screen
+
+struct MotionXGameView: View {
+
+    @ObservedObject var game: MotionXGameEngine
+
+    var body: some View {
+
+        GeometryReader { geometry in
+
+            let width = geometry.size.width
+            let height = geometry.size.height
+
+            ZStack {
+
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.02, green: 0.05, blue: 0.13),
+                        Color(red: 0.04, green: 0.13, blue: 0.25)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                // Road
+
+                RoundedRectangle(cornerRadius: 18)
+                    .fill(Color.white.opacity(0.07))
+                    .padding(.horizontal, 12)
+
+                // Lane Dividers
+
+                ForEach(1..<3, id: \.self) { lane in
+
+                    Rectangle()
+                        .fill(Color.cyan.opacity(0.35))
+                        .frame(width: 2)
+                        .position(
+                            x: width * CGFloat(lane) / 3,
+                            y: height / 2
+                        )
+                }
+
+                // Obstacles
+
+                ForEach(game.obstacles) { obstacle in
+
+                    obstacleView(obstacle)
+                        .position(
+                            x: laneX(obstacle.lane, width: width),
+                            y: height * obstacle.position
+                        )
+                }
+
+                // Player
+
+                playerView
+                    .position(
+                        x: laneX(game.playerLane, width: width),
+                        y: height * 0.85
+                    )
+
+                // Start Screen
+
+                if !game.isPlaying && !game.isGameOver {
+
+                    startOverlay
+                }
+
+                // Game Over
+
+                if game.isGameOver {
+
+                    gameOverOverlay
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+        }
+    }
+
+    // MARK: - Lane Position
+
+    private func laneX(
+        _ lane: Int,
+        width: CGFloat
+    ) -> CGFloat {
+
+        return width * (CGFloat(lane) + 0.5) / 3
+    }
+
+    // MARK: - Player
+
+    private var playerView: some View {
+
+        VStack(spacing: 2) {
+
+            Image(
+                systemName:
+                    game.playerAction == "DUCK"
+                    ? "figure.cooldown"
+                    : game.playerAction == "JUMP"
+                    ? "figure.jumprope"
+                    : "figure.run"
+            )
+            .font(.system(size: 38, weight: .bold))
+            .foregroundColor(.cyan)
+
+            Text(game.playerAction)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundColor(.white)
+        }
+        .frame(width: 85, height: 70)
+        .background(
+            RoundedRectangle(cornerRadius: 14)
+                .fill(Color.cyan.opacity(0.18))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Color.cyan, lineWidth: 2)
+        )
+    }
+
+    // MARK: - Obstacle
+
+    private func obstacleView(
+        _ obstacle: GameObstacle
+    ) -> some View {
+
+        VStack(spacing: 4) {
+
+            Image(systemName: obstacle.type.symbol)
+                .font(.system(size: 24, weight: .bold))
+
+            Text(
+                obstacle.type == .block
+                ? "AVOID"
+                : obstacle.type == .jump
+                ? "JUMP"
+                : "DUCK"
+            )
+            .font(.system(size: 10, weight: .bold))
+        }
+        .foregroundColor(.white)
+        .frame(width: 75, height: 58)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(obstacle.type.color)
+        )
+    }
+
+    // MARK: - Start Overlay
+
+    private var startOverlay: some View {
+
+        VStack(spacing: 18) {
+
+            Image(systemName: "figure.run.circle.fill")
+                .font(.system(size: 65))
+                .foregroundColor(.cyan)
+
+            Text("MOTION X RUNNER")
+                .font(.title2.bold())
+                .foregroundColor(.white)
+
+            Text("Control the runner with your body")
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.8))
+                .multilineTextAlignment(.center)
+
+            Button {
+                game.startGame()
+            } label: {
+
+                Text("START GAME")
+                    .font(.headline)
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 30)
+                    .padding(.vertical, 14)
+                    .background(Color.cyan)
+                    .clipShape(Capsule())
+            }
+        }
+        .padding(25)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.opacity(0.85))
+    }
+
+    // MARK: - Game Over Overlay
+
+    private var gameOverOverlay: some View {
+
+        VStack(spacing: 18) {
+
+            Text("GAME OVER")
+                .font(.largeTitle.bold())
+                .foregroundColor(.red)
+
+            Text("FINAL SCORE")
+                .font(.headline)
+                .foregroundColor(.white)
+
+            Text("\(game.score)")
+                .font(.system(size: 50, weight: .bold))
+                .foregroundColor(.cyan)
+
+            Button {
+                game.startGame()
+            } label: {
+
+                Text("PLAY AGAIN")
+                    .font(.headline)
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 30)
+                    .padding(.vertical, 14)
+                    .background(Color.green)
+                    .clipShape(Capsule())
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.opacity(0.9))
+    }
+}
