@@ -13,7 +13,9 @@ struct ContentView: View {
     @StateObject private var tracker = MotionTracker()
 
     var body: some View {
+
         ZStack {
+
             Color.black.ignoresSafeArea()
 
             VStack(spacing: 12) {
@@ -29,7 +31,8 @@ struct ContentView: View {
 
                 CameraView(
                     session: tracker.session,
-                    joints: tracker.joints
+                    joints: tracker.joints,
+                    imageSize: tracker.imageSize
                 )
                 .aspectRatio(3.0 / 4.0, contentMode: .fit)
                 .background(Color.gray.opacity(0.3))
@@ -72,6 +75,7 @@ final class MotionTracker: NSObject,
     @Published var status = "Starting camera..."
     @Published var gesture = "Waiting for movement..."
     @Published var joints: BodyJoints = [:]
+    @Published var imageSize: CGSize = .zero
 
     let session = AVCaptureSession()
 
@@ -97,7 +101,9 @@ final class MotionTracker: NSObject,
             configureCamera()
 
         case .notDetermined:
+
             AVCaptureDevice.requestAccess(for: .video) { granted in
+
                 if granted {
                     self.configureCamera()
                 } else {
@@ -126,17 +132,20 @@ final class MotionTracker: NSObject,
                     for: .video,
                     position: .front
                 ) else {
+
                     self.session.commitConfiguration()
                     self.updateStatus("Front camera unavailable")
                     return
                 }
 
                 do {
+
                     let input = try AVCaptureDeviceInput(
                         device: camera
                     )
 
                     guard self.session.canAddInput(input) else {
+
                         self.session.commitConfiguration()
                         self.updateStatus("Cannot add camera input")
                         return
@@ -145,6 +154,7 @@ final class MotionTracker: NSObject,
                     self.session.addInput(input)
 
                     let output = AVCaptureVideoDataOutput()
+
                     output.alwaysDiscardsLateVideoFrames = true
 
                     output.setSampleBufferDelegate(
@@ -153,6 +163,7 @@ final class MotionTracker: NSObject,
                     )
 
                     guard self.session.canAddOutput(output) else {
+
                         self.session.commitConfiguration()
                         self.updateStatus("Cannot add camera output")
                         return
@@ -160,20 +171,16 @@ final class MotionTracker: NSObject,
 
                     self.session.addOutput(output)
 
-                    // FIX 1:
-                    // Rotate captured frames into portrait orientation.
-                    //
-                    // FIX 2:
-                    // Disable mirroring so Vision and the preview
-                    // use the same left/right coordinate system.
-
-                    if let connection = output.connection(with: .video) {
+                    if let connection = output.connection(
+                        with: .video
+                    ) {
 
                         if connection.isVideoOrientationSupported {
                             connection.videoOrientation = .portrait
                         }
 
                         if connection.isVideoMirroringSupported {
+
                             connection.automaticallyAdjustsVideoMirroring = false
                             connection.isVideoMirrored = false
                         }
@@ -183,10 +190,13 @@ final class MotionTracker: NSObject,
                     self.isConfigured = true
 
                 } catch {
+
                     self.session.commitConfiguration()
+
                     self.updateStatus(
                         "Camera setup failed: \(error.localizedDescription)"
                     )
+
                     return
                 }
             }
@@ -195,7 +205,7 @@ final class MotionTracker: NSObject,
                 self.session.startRunning()
             }
 
-            self.updateStatus("Camera Active - Portrait Tracking")
+            self.updateStatus("Camera Active - Tracking Body")
         }
     }
 
@@ -204,6 +214,7 @@ final class MotionTracker: NSObject,
     func stopCamera() {
 
         sessionQueue.async {
+
             if self.session.isRunning {
                 self.session.stopRunning()
             }
@@ -211,6 +222,7 @@ final class MotionTracker: NSObject,
     }
 
     private func updateStatus(_ message: String) {
+
         DispatchQueue.main.async {
             self.status = message
         }
@@ -230,8 +242,16 @@ final class MotionTracker: NSObject,
             return
         }
 
-        // Captured frames are configured as portrait.
-        // Vision therefore receives upright, unmirrored pixels.
+        // Capture the actual frame dimensions.
+        // These are used to align the skeleton with the preview.
+
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+
+        let frameSize = CGSize(
+            width: width,
+            height: height
+        )
 
         let handler = VNImageRequestHandler(
             cvPixelBuffer: pixelBuffer,
@@ -240,29 +260,41 @@ final class MotionTracker: NSObject,
         )
 
         do {
+
             try handler.perform([bodyRequest])
 
             guard let observation = bodyRequest.results?.first else {
+
                 DispatchQueue.main.async {
+
+                    self.imageSize = frameSize
                     self.joints = [:]
                     self.gesture = "Stand in front of camera"
                 }
+
                 return
             }
 
             let jointNames: [JointName] = [
+
                 .nose,
                 .neck,
+
                 .leftShoulder,
                 .rightShoulder,
+
                 .leftElbow,
                 .rightElbow,
+
                 .leftWrist,
                 .rightWrist,
+
                 .leftHip,
                 .rightHip,
+
                 .leftKnee,
                 .rightKnee,
+
                 .leftAnkle,
                 .rightAnkle
             ]
@@ -270,20 +302,27 @@ final class MotionTracker: NSObject,
             var detectedJoints: BodyJoints = [:]
 
             for name in jointNames {
+
                 if let point = try? observation.recognizedPoint(name),
                    point.confidence > 0.35 {
+
                     detectedJoints[name] = point.location
                 }
             }
 
-            let detectedGesture = recognizeGesture(detectedJoints)
+            let detectedGesture = recognizeGesture(
+                detectedJoints
+            )
 
             DispatchQueue.main.async {
+
+                self.imageSize = frameSize
                 self.joints = detectedJoints
                 self.gesture = detectedGesture
             }
 
         } catch {
+
             updateStatus("Body tracking error")
         }
     }
@@ -305,11 +344,13 @@ final class MotionTracker: NSObject,
 
         if let wrist = leftWrist,
            let shoulder = leftShoulder {
+
             leftRaised = wrist.y > shoulder.y + 0.08
         }
 
         if let wrist = rightWrist,
            let shoulder = rightShoulder {
+
             rightRaised = wrist.y > shoulder.y + 0.08
         }
 
@@ -371,7 +412,10 @@ final class MotionTracker: NSObject,
 
         let cosine = max(
             -1.0,
-            min(1.0, dot / (magnitudeA * magnitudeB))
+            min(
+                1.0,
+                dot / (magnitudeA * magnitudeB)
+            )
         )
 
         return acos(cosine) * 180 / .pi
@@ -384,10 +428,14 @@ struct CameraView: UIViewRepresentable {
 
     let session: AVCaptureSession
     let joints: BodyJoints
+    let imageSize: CGSize
 
-    func makeUIView(context: Context) -> CameraPreview {
+    func makeUIView(
+        context: Context
+    ) -> CameraPreview {
 
         let view = CameraPreview()
+
         view.previewLayer.session = session
 
         return view
@@ -397,11 +445,15 @@ struct CameraView: UIViewRepresentable {
         _ uiView: CameraPreview,
         context: Context
     ) {
-        uiView.updateSkeleton(joints)
+
+        uiView.updateSkeleton(
+            joints,
+            imageSize: imageSize
+        )
     }
 }
 
-// MARK: - Camera Preview and Skeleton
+// MARK: - Camera Preview With Aligned Skeleton
 
 final class CameraPreview: UIView {
 
@@ -415,9 +467,15 @@ final class CameraPreview: UIView {
 
     private let skeletonLayer = CAShapeLayer()
 
+    private var currentJoints: BodyJoints = [:]
+    private var currentImageSize: CGSize = .zero
+
     override init(frame: CGRect) {
 
         super.init(frame: frame)
+
+        // The entire camera image is visible.
+        // No cropping is applied.
 
         previewLayer.videoGravity = .resizeAspect
 
@@ -433,14 +491,10 @@ final class CameraPreview: UIView {
     }
 
     override func layoutSubviews() {
+
         super.layoutSubviews()
 
         skeletonLayer.frame = bounds
-
-        // FIX 3:
-        // Keep the camera preview in portrait orientation.
-        // Use the same unmirrored orientation as the
-        // video frames processed by Vision.
 
         if let connection = previewLayer.connection {
 
@@ -449,15 +503,86 @@ final class CameraPreview: UIView {
             }
 
             if connection.isVideoMirroringSupported {
+
                 connection.automaticallyAdjustsVideoMirroring = false
                 connection.isVideoMirrored = false
             }
         }
+
+        drawSkeleton()
+    }
+
+    // MARK: - Update Skeleton
+
+    func updateSkeleton(
+        _ joints: BodyJoints,
+        imageSize: CGSize
+    ) {
+
+        currentJoints = joints
+        currentImageSize = imageSize
+
+        drawSkeleton()
+    }
+
+    // MARK: - Coordinate Conversion
+
+    private func convertPoint(
+        _ point: CGPoint
+    ) -> CGPoint {
+
+        let viewWidth = bounds.width
+        let viewHeight = bounds.height
+
+        let imageWidth = currentImageSize.width
+        let imageHeight = currentImageSize.height
+
+        guard viewWidth > 0,
+              viewHeight > 0,
+              imageWidth > 0,
+              imageHeight > 0 else {
+
+            return .zero
+        }
+
+        // Match AVCaptureVideoPreviewLayer.resizeAspect.
+        // The camera image is scaled uniformly to fit.
+
+        let scale = min(
+            viewWidth / imageWidth,
+            viewHeight / imageHeight
+        )
+
+        let displayedWidth = imageWidth * scale
+        let displayedHeight = imageHeight * scale
+
+        // Calculate horizontal and vertical margins.
+
+        let offsetX = (viewWidth - displayedWidth) / 2
+        let offsetY = (viewHeight - displayedHeight) / 2
+
+        // Vision coordinates have a bottom-left origin.
+        // Convert them into top-left screen coordinates.
+
+        let x = offsetX + point.x * displayedWidth
+        let y = offsetY + (1.0 - point.y) * displayedHeight
+
+        return CGPoint(
+            x: x,
+            y: y
+        )
     }
 
     // MARK: - Draw Skeleton
 
-    func updateSkeleton(_ joints: BodyJoints) {
+    private func drawSkeleton() {
+
+        guard currentImageSize.width > 0,
+              currentImageSize.height > 0 else {
+
+            skeletonLayer.path = nil
+            return
+        }
 
         let connections: [(JointName, JointName)] = [
 
@@ -483,42 +608,27 @@ final class CameraPreview: UIView {
 
         let path = UIBezierPath()
 
-        func convertPoint(_ point: CGPoint) -> CGPoint {
-
-            // Vision coordinates:
-            // Origin is bottom-left.
-            //
-            // AVCapture preview coordinates:
-            // Origin is top-left.
-            //
-            // Convert Y only. Do not mirror X.
-
-            let capturePoint = CGPoint(
-                x: point.x,
-                y: 1.0 - point.y
-            )
-
-            return previewLayer.layerPointConverted(
-                fromCaptureDevicePoint: capturePoint
-            )
-        }
-
         // Draw body connections.
 
         for (start, end) in connections {
 
-            guard let first = joints[start],
-                  let second = joints[end] else {
+            guard let first = currentJoints[start],
+                  let second = currentJoints[end] else {
                 continue
             }
 
-            path.move(to: convertPoint(first))
-            path.addLine(to: convertPoint(second))
+            path.move(
+                to: convertPoint(first)
+            )
+
+            path.addLine(
+                to: convertPoint(second)
+            )
         }
 
-        // Draw circles at detected joints.
+        // Draw circles around detected joints.
 
-        for point in joints.values {
+        for point in currentJoints.values {
 
             let position = convertPoint(point)
 
