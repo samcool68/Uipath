@@ -1218,24 +1218,39 @@ import SwiftUI
 import Combine
 import AudioToolbox
 
-// MARK: - Game Models
+// MARK: - Hand Selection
 
-enum BalloonType: CaseIterable {
-    case red
-    case blue
-    case green
+enum PlayerHand: String, CaseIterable {
+    case left = "LEFT HAND"
+    case right = "RIGHT HAND"
+
+    var color: Color {
+        self == .left ? .cyan : .pink
+    }
+
+    var symbol: String {
+        self == .left ? "hand.raised.fill" : "hand.raised.fill"
+    }
+}
+
+// MARK: - Balloon Types
+
+enum NeonBalloonType: CaseIterable {
+    case cyan
+    case pink
     case purple
+    case green
     case gold
     case bomb
 
     var color: Color {
         switch self {
-        case .red: return .red
-        case .blue: return .cyan
-        case .green: return .green
+        case .cyan: return .cyan
+        case .pink: return .pink
         case .purple: return .purple
+        case .green: return .green
         case .gold: return .yellow
-        case .bomb: return .gray
+        case .bomb: return .red
         }
     }
 
@@ -1246,25 +1261,30 @@ enum BalloonType: CaseIterable {
         default: return 10
         }
     }
-
-    var symbol: String {
-        switch self {
-        case .gold: return "star.fill"
-        case .bomb: return "xmark"
-        default: return ""
-        }
-    }
 }
 
-struct Balloon: Identifiable {
+// MARK: - Game Models
+
+struct NeonBalloon: Identifiable {
     let id = UUID()
     var position: CGPoint
-    var type: BalloonType
-    var radius: CGFloat
+    let type: NeonBalloonType
+    let radius: CGFloat
     var age: Double = 0
+    var phase: Double = Double.random(in: 0...6.28)
 }
 
-struct PopEffect: Identifiable {
+struct NeonParticle: Identifiable {
+    let id = UUID()
+    var position: CGPoint
+    var velocity: CGVector
+    var color: Color
+    var age: Double = 0
+    var lifetime: Double = 0.6
+    var size: CGFloat = 5
+}
+
+struct NeonShockwave: Identifiable {
     let id = UUID()
     var position: CGPoint
     var color: Color
@@ -1275,147 +1295,173 @@ struct PopEffect: Identifiable {
 
 final class MotionXBalloonGame: ObservableObject {
 
-    @Published var balloons: [Balloon] = []
-    @Published var effects: [PopEffect] = []
+    @Published var selectedHand: PlayerHand = .right
+
+    @Published var balloons: [NeonBalloon] = []
+    @Published var particles: [NeonParticle] = []
+    @Published var shockwaves: [NeonShockwave] = []
+
+    @Published var handPosition: CGPoint?
 
     @Published var score = 0
     @Published var bestScore = 0
-    @Published var timeRemaining = 60.0
     @Published var combo = 0
+    @Published var timeRemaining = 60.0
 
     @Published var isPlaying = false
     @Published var isGameOver = false
 
-    @Published var leftHand: CGPoint?
-    @Published var rightHand: CGPoint?
-
+    private var elapsed = 0.0
     private var spawnClock = 0.0
     private var lastPopTime = -10.0
-    private var elapsed = 0.0
 
     init() {
         bestScore = UserDefaults.standard.integer(
-            forKey: "MotionXBalloonBest"
+            forKey: "MotionXNeonBest"
         )
     }
 
+    // MARK: - Start Game
+
     func startGame() {
+
         balloons.removeAll()
-        effects.removeAll()
+        particles.removeAll()
+        shockwaves.removeAll()
 
         score = 0
         combo = 0
-        timeRemaining = 60
         elapsed = 0
         spawnClock = 0
         lastPopTime = -10
+        timeRemaining = 60
 
         isGameOver = false
         isPlaying = true
 
-        for _ in 0..<3 {
+        for _ in 0..<4 {
             spawnBalloon()
         }
     }
 
-    func updateHands(
-        left: CGPoint?,
-        right: CGPoint?
-    ) {
-        // Vision coordinates start at the bottom-left.
-        // Game coordinates start at the top-left.
+    // MARK: - Selected Hand Tracking
+
+    func updateHand(_ point: CGPoint?) {
+
+        guard let point else {
+            handPosition = nil
+            return
+        }
+
+        // Input has already been corrected for mirroring
+        // in ContentView.
         //
-        // The existing camera is unmirrored, so X stays
-        // unchanged. This preserves the working alignment.
+        // Vision Y coordinates start at the bottom.
+        // SwiftUI game coordinates start at the top.
 
-        leftHand = left.map {
-            CGPoint(x: $0.x, y: 1 - $0.y)
-        }
-
-        rightHand = right.map {
-            CGPoint(x: $0.x, y: 1 - $0.y)
-        }
+        handPosition = CGPoint(
+            x: min(max(point.x, 0), 1),
+            y: min(max(1 - point.y, 0), 1)
+        )
     }
 
+    // MARK: - Game Loop
+
     func update(deltaTime: Double) {
-        guard isPlaying else { return }
 
         let dt = min(max(deltaTime, 0), 0.1)
 
+        updateEffects(dt)
+
+        guard isPlaying else {
+            return
+        }
+
         elapsed += dt
-        timeRemaining = max(0, timeRemaining - dt)
         spawnClock += dt
+
+        timeRemaining = max(
+            0,
+            timeRemaining - dt
+        )
 
         if timeRemaining <= 0 {
             finishGame()
             return
         }
 
-        // Spawn more frequently as the round progresses.
-
         let spawnInterval = max(
-            0.55,
-            1.25 - elapsed * 0.008
+            0.35,
+            1.05 - elapsed * 0.008
         )
 
         if spawnClock >= spawnInterval {
             spawnClock = 0
 
-            if balloons.count < 6 {
+            if balloons.count < 9 {
                 spawnBalloon()
             }
         }
 
-        // Balloons float upward slowly.
+        // Floating movement
 
         for index in balloons.indices {
+
             balloons[index].age += dt
-            balloons[index].position.y -= CGFloat(dt * 0.035)
+
+            balloons[index].position.y -= CGFloat(
+                dt * 0.045
+            )
+
+            balloons[index].position.x += CGFloat(
+                sin(
+                    balloons[index].age * 2 +
+                    balloons[index].phase
+                ) * dt * 0.012
+            )
         }
 
         balloons.removeAll {
-            $0.position.y < -0.12 || $0.age > 8
+            $0.position.y < -0.12 ||
+            $0.age > 12
         }
 
-        // Check whether either hand touches a balloon.
+        // Single-hand collision detection
+
+        guard let hand = handPosition else {
+            return
+        }
 
         var poppedIDs = Set<UUID>()
 
         for balloon in balloons {
-            let hands = [leftHand, rightHand].compactMap { $0 }
 
-            for hand in hands {
-                let dx = hand.x - balloon.position.x
-                let dy = hand.y - balloon.position.y
+            let dx = hand.x - balloon.position.x
+            let dy = hand.y - balloon.position.y
 
-                let distance = sqrt(dx * dx + dy * dy)
+            let distance = sqrt(
+                dx * dx + dy * dy
+            )
 
-                if distance < balloon.radius + 0.035 {
-                    poppedIDs.insert(balloon.id)
-                    pop(balloon)
-                    break
-                }
+            if distance < balloon.radius + 0.025 {
+
+                poppedIDs.insert(balloon.id)
+                pop(balloon)
             }
         }
 
         balloons.removeAll {
             poppedIDs.contains($0.id)
         }
-
-        for index in effects.indices {
-            effects[index].age += dt
-        }
-
-        effects.removeAll {
-            $0.age > 0.45
-        }
     }
+
+    // MARK: - Spawn Balloons
 
     private func spawnBalloon() {
 
         let random = Int.random(in: 0..<100)
 
-        let type: BalloonType
+        let type: NeonBalloonType
 
         if random < 8 {
             type = .gold
@@ -1423,44 +1469,41 @@ final class MotionXBalloonGame: ObservableObject {
             type = .bomb
         } else {
             type = [
-                BalloonType.red,
-                .blue,
-                .green,
-                .purple
-            ].randomElement() ?? .red
+                NeonBalloonType.cyan,
+                .pink,
+                .purple,
+                .green
+            ].randomElement() ?? .cyan
         }
 
-        // Keep targets in the central camera area.
-        // This makes them easier to reach physically.
-
-        let position = CGPoint(
-            x: CGFloat.random(in: 0.18...0.82),
-            y: CGFloat.random(in: 0.35...0.80)
-        )
-
-        let balloon = Balloon(
-            position: position,
+        let balloon = NeonBalloon(
+            position: CGPoint(
+                x: CGFloat.random(in: 0.14...0.86),
+                y: CGFloat.random(in: 0.30...0.90)
+            ),
             type: type,
-            radius: 0.055
+            radius: 0.065
         )
 
         balloons.append(balloon)
     }
 
-    private func pop(_ balloon: Balloon) {
+    // MARK: - Pop Balloon
 
-        effects.append(
-            PopEffect(
-                position: balloon.position,
-                color: balloon.type.color
-            )
+    private func pop(_ balloon: NeonBalloon) {
+
+        createExplosion(
+            at: balloon.position,
+            color: balloon.type.color
         )
 
         if balloon.type == .bomb {
+
             score = max(0, score - 20)
             combo = 0
 
             AudioServicesPlaySystemSound(1053)
+
         } else {
 
             if elapsed - lastPopTime < 1.5 {
@@ -1471,7 +1514,10 @@ final class MotionXBalloonGame: ObservableObject {
 
             lastPopTime = elapsed
 
-            let multiplier = min(3, max(1, combo / 3 + 1))
+            let multiplier = min(
+                5,
+                max(1, (combo - 1) / 3 + 1)
+            )
 
             score += balloon.type.points * multiplier
 
@@ -1479,12 +1525,80 @@ final class MotionXBalloonGame: ObservableObject {
         }
 
         if score > bestScore {
+
             bestScore = score
 
             UserDefaults.standard.set(
                 bestScore,
-                forKey: "MotionXBalloonBest"
+                forKey: "MotionXNeonBest"
             )
+        }
+    }
+
+    // MARK: - Explosion Effects
+
+    private func createExplosion(
+        at position: CGPoint,
+        color: Color
+    ) {
+
+        shockwaves.append(
+            NeonShockwave(
+                position: position,
+                color: color
+            )
+        )
+
+        for _ in 0..<18 {
+
+            let angle = Double.random(
+                in: 0...(Double.pi * 2)
+            )
+
+            let speed = Double.random(
+                in: 0.12...0.45
+            )
+
+            let particle = NeonParticle(
+                position: position,
+                velocity: CGVector(
+                    dx: cos(angle) * speed,
+                    dy: sin(angle) * speed
+                ),
+                color: color,
+                lifetime: Double.random(in: 0.3...0.8),
+                size: CGFloat.random(in: 3...9)
+            )
+
+            particles.append(particle)
+        }
+    }
+
+    // MARK: - Update Effects
+
+    private func updateEffects(_ dt: Double) {
+
+        for index in particles.indices {
+
+            particles[index].age += dt
+
+            particles[index].position.x +=
+                particles[index].velocity.dx * dt
+
+            particles[index].position.y +=
+                particles[index].velocity.dy * dt
+        }
+
+        particles.removeAll {
+            $0.age >= $0.lifetime
+        }
+
+        for index in shockwaves.indices {
+            shockwaves[index].age += dt
+        }
+
+        shockwaves.removeAll {
+            $0.age > 0.45
         }
     }
 
@@ -1494,7 +1608,7 @@ final class MotionXBalloonGame: ObservableObject {
     }
 }
 
-// MARK: - Game View
+// MARK: - Main Game View
 
 struct MotionXGameView: View {
 
@@ -1508,99 +1622,156 @@ struct MotionXGameView: View {
 
             ZStack {
 
-                // Background
+                // Futuristic Background
 
                 LinearGradient(
                     colors: [
-                        Color(red: 0.03, green: 0.05, blue: 0.16),
-                        Color(red: 0.06, green: 0.16, blue: 0.28),
-                        Color(red: 0.02, green: 0.08, blue: 0.18)
+                        Color(red: 0.01, green: 0.02, blue: 0.09),
+                        Color(red: 0.05, green: 0.02, blue: 0.18),
+                        Color(red: 0.01, green: 0.09, blue: 0.19)
                     ],
-                    startPoint: .top,
-                    endPoint: .bottom
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
                 )
 
-                // Decorative stars
+                // Neon Grid
 
-                ForEach(0..<25, id: \.self) { index in
-                    Circle()
-                        .fill(.white.opacity(0.15))
-                        .frame(width: 3, height: 3)
-                        .position(
-                            x: size.width * CGFloat(
-                                (index * 37 % 100)
-                            ) / 100,
-                            y: size.height * CGFloat(
-                                (index * 61 % 100)
-                            ) / 100
+                neonGrid(size: size)
+
+                // Ambient Glow
+
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                .purple.opacity(0.35),
+                                .clear
+                            ],
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: 180
                         )
-                }
+                    )
+                    .frame(width: 360, height: 360)
+                    .position(
+                        x: size.width * 0.25,
+                        y: size.height * 0.35
+                    )
+
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                .cyan.opacity(0.25),
+                                .clear
+                            ],
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: 200
+                        )
+                    )
+                    .frame(width: 400, height: 400)
+                    .position(
+                        x: size.width * 0.8,
+                        y: size.height * 0.75
+                    )
 
                 // Balloons
 
                 ForEach(game.balloons) { balloon in
 
-                    balloonView(balloon)
+                    neonBalloon(balloon)
                         .position(
                             x: balloon.position.x * size.width,
                             y: balloon.position.y * size.height
                         )
                 }
 
-                // Pop effects
+                // Shockwaves
 
-                ForEach(game.effects) { effect in
+                ForEach(game.shockwaves) { wave in
 
                     Circle()
                         .stroke(
-                            effect.color.opacity(
-                                max(0, 1 - effect.age / 0.45)
+                            wave.color.opacity(
+                                max(0, 1 - wave.age / 0.45)
                             ),
                             lineWidth: 5
                         )
                         .frame(
-                            width: 35 + effect.age * 180,
-                            height: 35 + effect.age * 180
+                            width: 30 + wave.age * 350,
+                            height: 30 + wave.age * 350
+                        )
+                        .shadow(
+                            color: wave.color,
+                            radius: 15
                         )
                         .position(
-                            x: effect.position.x * size.width,
-                            y: effect.position.y * size.height
+                            x: wave.position.x * size.width,
+                            y: wave.position.y * size.height
                         )
                 }
 
-                // Hand cursors
+                // Explosion Particles
 
-                if let hand = game.leftHand {
-                    handCursor(color: .cyan, label: "L")
+                ForEach(game.particles) { particle in
+
+                    Circle()
+                        .fill(particle.color)
+                        .frame(
+                            width: particle.size,
+                            height: particle.size
+                        )
+                        .shadow(
+                            color: particle.color,
+                            radius: 8
+                        )
+                        .opacity(
+                            max(
+                                0,
+                                1 - particle.age / particle.lifetime
+                            )
+                        )
+                        .position(
+                            x: particle.position.x * size.width,
+                            y: particle.position.y * size.height
+                        )
+                }
+
+                // Selected Hand Cursor
+
+                if let hand = game.handPosition {
+
+                    energyCursor
                         .position(
                             x: hand.x * size.width,
                             y: hand.y * size.height
                         )
                 }
 
-                if let hand = game.rightHand {
-                    handCursor(color: .pink, label: "R")
-                        .position(
-                            x: hand.x * size.width,
-                            y: hand.y * size.height
-                        )
-                }
-
-                // Combo notification
+                // Combo Indicator
 
                 if game.isPlaying && game.combo >= 3 {
+
                     VStack {
-                        Text("🔥 \(game.combo)x COMBO!")
-                            .font(.title2.bold())
+
+                        Text("🔥 \(game.combo) HIT COMBO")
+                            .font(.system(size: 24, weight: .black))
                             .foregroundColor(.yellow)
+                            .shadow(
+                                color: .orange,
+                                radius: 12
+                            )
 
                         Spacer()
                     }
-                    .padding(.top, 15)
+                    .padding(.top, 20)
                 }
 
+                // Menu / Game Over
+
                 if !game.isPlaying {
-                    gameOverlay
+                    gameMenu
                 }
             }
             .frame(
@@ -1609,10 +1780,52 @@ struct MotionXGameView: View {
             )
             .clipped()
         }
-        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .clipShape(
+            RoundedRectangle(cornerRadius: 20)
+        )
     }
 
-    private func balloonView(_ balloon: Balloon) -> some View {
+    // MARK: - Neon Grid
+
+    private func neonGrid(size: CGSize) -> some View {
+
+        Path { path in
+
+            stride(
+                from: CGFloat(0),
+                through: size.width,
+                by: 40
+            ).forEach { x in
+
+                path.move(to: CGPoint(x: x, y: 0))
+                path.addLine(
+                    to: CGPoint(x: x, y: size.height)
+                )
+            }
+
+            stride(
+                from: CGFloat(0),
+                through: size.height,
+                by: 40
+            ).forEach { y in
+
+                path.move(to: CGPoint(x: 0, y: y))
+                path.addLine(
+                    to: CGPoint(x: size.width, y: y)
+                )
+            }
+        }
+        .stroke(
+            Color.cyan.opacity(0.07),
+            lineWidth: 1
+        )
+    }
+
+    // MARK: - Neon Balloon
+
+    private func neonBalloon(
+        _ balloon: NeonBalloon
+    ) -> some View {
 
         VStack(spacing: 0) {
 
@@ -1622,27 +1835,46 @@ struct MotionXGameView: View {
                     .fill(
                         RadialGradient(
                             colors: [
-                                .white.opacity(0.65),
+                                .white.opacity(0.9),
                                 balloon.type.color,
-                                balloon.type.color.opacity(0.7)
+                                balloon.type.color.opacity(0.6)
                             ],
                             center: .topLeading,
                             startRadius: 0,
-                            endRadius: 65
+                            endRadius: 75
                         )
                     )
-                    .frame(width: 65, height: 78)
+                    .frame(width: 72, height: 86)
 
-                if balloon.type == .bomb ||
-                   balloon.type == .gold {
+                Ellipse()
+                    .stroke(
+                        balloon.type.color.opacity(0.9),
+                        lineWidth: 2
+                    )
+                    .frame(width: 72, height: 86)
+                    .shadow(
+                        color: balloon.type.color,
+                        radius: 18
+                    )
 
-                    Image(systemName: balloon.type.symbol)
+                Ellipse()
+                    .fill(.white.opacity(0.55))
+                    .frame(width: 15, height: 25)
+                    .rotationEffect(.degrees(-30))
+                    .offset(x: -18, y: -20)
+
+                if balloon.type == .gold {
+
+                    Image(systemName: "star.fill")
                         .font(.title.bold())
-                        .foregroundColor(
-                            balloon.type == .bomb
-                            ? .white
-                            : .orange
-                        )
+                        .foregroundColor(.orange)
+                }
+
+                if balloon.type == .bomb {
+
+                    Image(systemName: "bolt.fill")
+                        .font(.title.bold())
+                        .foregroundColor(.white)
                 }
             }
 
@@ -1651,110 +1883,213 @@ struct MotionXGameView: View {
                 .frame(width: 12, height: 10)
 
             Rectangle()
-                .fill(.white.opacity(0.5))
-                .frame(width: 1, height: 20)
+                .fill(.white.opacity(0.4))
+                .frame(width: 1, height: 18)
         }
+        .shadow(
+            color: balloon.type.color.opacity(0.8),
+            radius: 20
+        )
     }
 
-    private func handCursor(
-        color: Color,
-        label: String
-    ) -> some View {
+    // MARK: - Energy Hand Cursor
+
+    private var energyCursor: some View {
 
         ZStack {
 
             Circle()
-                .fill(color.opacity(0.15))
-                .frame(width: 85, height: 85)
+                .fill(
+                    game.selectedHand.color.opacity(0.12)
+                )
+                .frame(width: 110, height: 110)
 
             Circle()
-                .stroke(color.opacity(0.7), lineWidth: 3)
+                .stroke(
+                    game.selectedHand.color.opacity(0.5),
+                    lineWidth: 2
+                )
+                .frame(width: 90, height: 90)
+
+            Circle()
+                .stroke(
+                    game.selectedHand.color,
+                    lineWidth: 3
+                )
                 .frame(width: 65, height: 65)
+                .shadow(
+                    color: game.selectedHand.color,
+                    radius: 12
+                )
 
             Circle()
-                .fill(color)
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            .white,
+                            game.selectedHand.color,
+                            game.selectedHand.color.opacity(0.3)
+                        ],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: 30
+                    )
+                )
                 .frame(width: 38, height: 38)
-                .shadow(color: color, radius: 14)
-
-            Text(label)
-                .font(.headline.bold())
-                .foregroundColor(.black)
+                .shadow(
+                    color: game.selectedHand.color,
+                    radius: 22
+                )
         }
     }
 
-    private var gameOverlay: some View {
+    // MARK: - Start / Game Over Menu
+
+    private var gameMenu: some View {
 
         VStack(spacing: 18) {
 
-            Text(game.isGameOver ? "TIME'S UP!" : "🎈 BALLOON POP")
-                .font(.system(size: 30, weight: .black))
+            Text("MOTION X")
+                .font(.system(size: 34, weight: .black))
+                .foregroundColor(.cyan)
+                .shadow(color: .cyan, radius: 15)
+
+            Text("NEON POP")
+                .font(.system(size: 42, weight: .black))
                 .foregroundColor(.white)
+                .shadow(color: .purple, radius: 18)
 
             if game.isGameOver {
 
-                Text("YOUR SCORE")
-                    .font(.headline)
-                    .foregroundColor(.white.opacity(0.8))
+                Text("TIME'S UP!")
+                    .font(.title.bold())
+                    .foregroundColor(.pink)
 
                 Text("\(game.score)")
-                    .font(.system(size: 64, weight: .black))
+                    .font(.system(size: 60, weight: .black))
                     .foregroundColor(.yellow)
 
-                Text("BEST: \(game.bestScore)")
+                Text("BEST SCORE: \(game.bestScore)")
                     .foregroundColor(.cyan)
 
             } else {
 
-                Text("Move your hands to pop balloons!")
+                Text("CHOOSE YOUR PLAYING HAND")
+                    .font(.caption.bold())
                     .foregroundColor(.white)
-
-                Text("⭐ Gold = 50 points")
-                    .foregroundColor(.yellow)
-
-                Text("💣 Bomb = -20 points")
-                    .foregroundColor(.white)
-
-                Text("60 SECOND CHALLENGE")
-                    .font(.headline.bold())
-                    .foregroundColor(.cyan)
             }
+
+            // Hand Selection
+
+            HStack(spacing: 12) {
+
+                ForEach(PlayerHand.allCases, id: \.self) { hand in
+
+                    Button {
+
+                        game.selectedHand = hand
+
+                    } label: {
+
+                        VStack(spacing: 10) {
+
+                            Image(systemName: hand.symbol)
+                                .font(.system(size: 30))
+
+                            Text(hand.rawValue)
+                                .font(.caption.bold())
+                        }
+                        .foregroundColor(
+                            game.selectedHand == hand
+                            ? .black
+                            : hand.color
+                        )
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 18)
+                        .background(
+                            game.selectedHand == hand
+                            ? hand.color
+                            : hand.color.opacity(0.12)
+                        )
+                        .clipShape(
+                            RoundedRectangle(cornerRadius: 14)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(
+                                    hand.color,
+                                    lineWidth: 2
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text("POP BALLOONS • BUILD COMBOS • AVOID BOMBS")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundColor(.white.opacity(0.7))
+                .multilineTextAlignment(.center)
 
             Button {
+
                 game.startGame()
+
             } label: {
 
-                Text(game.isGameOver ? "PLAY AGAIN" : "START GAME")
-                    .font(.headline.bold())
-                    .foregroundColor(.black)
-                    .padding(.horizontal, 32)
-                    .padding(.vertical, 15)
-                    .background(Color.cyan)
-                    .clipShape(Capsule())
+                Text(
+                    game.isGameOver
+                    ? "PLAY AGAIN"
+                    : "START GAME"
+                )
+                .font(.headline.bold())
+                .foregroundColor(.black)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .background(
+                    LinearGradient(
+                        colors: [.cyan, .green],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .clipShape(Capsule())
+                .shadow(color: .cyan, radius: 12)
             }
         }
-        .padding(25)
+        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(0.88))
+        .background(Color.black.opacity(0.92))
     }
 }
 
-// MARK: - Balloon Knot Shape
+// MARK: - Triangle Shape
 
 struct Triangle: Shape {
 
     func path(in rect: CGRect) -> Path {
 
         Path { path in
+
             path.move(
-                to: CGPoint(x: rect.midX, y: rect.minY)
+                to: CGPoint(
+                    x: rect.midX,
+                    y: rect.minY
+                )
             )
 
             path.addLine(
-                to: CGPoint(x: rect.maxX, y: rect.maxY)
+                to: CGPoint(
+                    x: rect.maxX,
+                    y: rect.maxY
+                )
             )
 
             path.addLine(
-                to: CGPoint(x: rect.minX, y: rect.maxY)
+                to: CGPoint(
+                    x: rect.minX,
+                    y: rect.maxY
+                )
             )
 
             path.closeSubpath()
@@ -1783,7 +2118,7 @@ struct ContentView: View {
 
                 HStack {
 
-                    Text("🎈 MOTION X")
+                    Text("⚡ MOTION X")
                         .font(.headline.bold())
                         .foregroundColor(.cyan)
 
@@ -1800,39 +2135,42 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
                     .frame(maxHeight: .infinity)
 
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
 
                     CameraView(
                         session: tracker.session,
                         joints: tracker.joints,
                         imageSize: tracker.imageSize
                     )
-                    .frame(width: 115, height: 150)
+                    .frame(width: 110, height: 145)
                     .clipShape(
                         RoundedRectangle(cornerRadius: 12)
                     )
 
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 8) {
 
-                        Text("LIVE BODY TRACKING")
+                        Text("ACTIVE CONTROLLER")
                             .font(.caption.bold())
                             .foregroundColor(.cyan)
 
+                        Text(game.selectedHand.rawValue)
+                            .font(.headline.bold())
+                            .foregroundColor(
+                                game.selectedHand.color
+                            )
+
                         Text(tracker.gesture)
-                            .font(.subheadline.bold())
+                            .font(.caption)
                             .foregroundColor(.green)
 
-                        Text("🔵 Left hand")
-                        Text("🩷 Right hand")
-                        Text("🎈 Touch balloons to pop")
-                        Text("💣 Avoid bombs")
+                        Text("Move your selected hand")
+                            .font(.caption2)
+                            .foregroundColor(.white)
                     }
-                    .font(.caption2)
-                    .foregroundColor(.white)
 
                     Spacer()
                 }
-                .frame(height: 150)
+                .frame(height: 145)
             }
             .padding()
         }
@@ -1844,31 +2182,38 @@ struct ContentView: View {
         }
         .onReceive(timer) { _ in
 
-            // Correct reversed hand identification.
-            // Correct horizontally mirrored movement.
-            //
-            // Keep the original Y coordinate because
-            // MotionXBalloonGame already converts it.
+            // Keep the correction that worked for
+            // the previous mirrored hand controls.
 
-            let correctedLeftHand = tracker.joints[.rightWrist].map {
-                CGPoint(
-                    x: 1.0 - $0.x,
-                    y: $0.y
-                )
+            let selectedWrist: CGPoint?
+
+            switch game.selectedHand {
+
+            case .left:
+
+                selectedWrist = tracker.joints[.rightWrist].map {
+                    CGPoint(
+                        x: 1.0 - $0.x,
+                        y: $0.y
+                    )
+                }
+
+            case .right:
+
+                selectedWrist = tracker.joints[.leftWrist].map {
+                    CGPoint(
+                        x: 1.0 - $0.x,
+                        y: $0.y
+                    )
+                }
             }
 
-            let correctedRightHand = tracker.joints[.leftWrist].map {
-                CGPoint(
-                    x: 1.0 - $0.x,
-                    y: $0.y
-                )
-            }
+            game.updateHand(selectedWrist)
 
-            game.updateHands(
-                left: correctedLeftHand,
-                right: correctedRightHand
-            )
-
+            game.update(deltaTime: 0.05)
+        }
+    }
+}
             game.update(deltaTime: 0.05)
         }
     }
