@@ -1171,7 +1171,9 @@ struct ContentView: View {
                         imageSize: tracker.imageSize
                     )
                     .frame(width: 115, height: 150)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .clipShape(
+                        RoundedRectangle(cornerRadius: 12)
+                    )
 
                     VStack(alignment: .leading, spacing: 10) {
 
@@ -1197,14 +1199,14 @@ struct ContentView: View {
             }
             .padding()
         }
+        // All modifiers must remain attached to ZStack.
         .onAppear {
             tracker.startCamera()
         }
         .onDisappear {
             tracker.stopCamera()
         }
-        .onReceive(timer) { _ in {
-
+        .onReceive(timer) { _ in
             game.updateGesture(tracker.gesture)
             game.update(deltaTime: 0.05)
         }
