@@ -1844,9 +1844,29 @@ struct ContentView: View {
         }
         .onReceive(timer) { _ in
 
+            // Correct reversed hand identification.
+            // Correct horizontally mirrored movement.
+            //
+            // Keep the original Y coordinate because
+            // MotionXBalloonGame already converts it.
+
+            let correctedLeftHand = tracker.joints[.rightWrist].map {
+                CGPoint(
+                    x: 1.0 - $0.x,
+                    y: $0.y
+                )
+            }
+
+            let correctedRightHand = tracker.joints[.leftWrist].map {
+                CGPoint(
+                    x: 1.0 - $0.x,
+                    y: $0.y
+                )
+            }
+
             game.updateHands(
-                left: tracker.joints[.leftWrist],
-                right: tracker.joints[.rightWrist]
+                left: correctedLeftHand,
+                right: correctedRightHand
             )
 
             game.update(deltaTime: 0.05)
