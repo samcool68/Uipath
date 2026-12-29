@@ -1124,3 +1124,89 @@ struct MotionXGameView: View {
         .background(Color.black.opacity(0.9))
     }
 }
+// content view
+struct ContentView: View {
+
+    @StateObject private var tracker = MotionTracker()
+    @StateObject private var game = MotionXGameEngine()
+
+    private let timer = Timer.publish(
+        every: 0.05,
+        on: .main,
+        in: .common
+    ).autoconnect()
+
+    var body: some View {
+
+        ZStack {
+
+            Color.black.ignoresSafeArea()
+
+            VStack(spacing: 8) {
+
+                HStack {
+
+                    Text("MOTION X")
+                        .font(.headline.bold())
+                        .foregroundColor(.cyan)
+
+                    Spacer()
+
+                    Text("SCORE: \(game.score)")
+                        .foregroundColor(.yellow)
+
+                    Text("❤️ \(game.lives)")
+                        .foregroundColor(.white)
+                }
+
+                MotionXGameView(game: game)
+                    .frame(maxWidth: .infinity)
+                    .frame(maxHeight: .infinity)
+
+                HStack(spacing: 10) {
+
+                    CameraView(
+                        session: tracker.session,
+                        joints: tracker.joints,
+                        imageSize: tracker.imageSize
+                    )
+                    .frame(width: 115, height: 150)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                    VStack(alignment: .leading, spacing: 10) {
+
+                        Text("BODY CONTROLLER")
+                            .font(.caption.bold())
+                            .foregroundColor(.cyan)
+
+                        Text(tracker.gesture)
+                            .font(.subheadline.bold())
+                            .foregroundColor(.green)
+
+                        Text("Left hand: LEFT")
+                        Text("Right hand: RIGHT")
+                        Text("Both hands: JUMP")
+                        Text("Squat: DUCK")
+                    }
+                    .font(.caption2)
+                    .foregroundColor(.white)
+
+                    Spacer()
+                }
+                .frame(height: 150)
+            }
+            .padding()
+        }
+        .onAppear {
+            tracker.startCamera()
+        }
+        .onDisappear {
+            tracker.stopCamera()
+        }
+        .onReceive(timer) { _ in {
+
+            game.updateGesture(tracker.gesture)
+            game.update(deltaTime: 0.05)
+        }
+    }
+}
