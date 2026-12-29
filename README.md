@@ -1214,6 +1214,7 @@ struct ContentView: View {
 }
 
 //game 2 
+
 import SwiftUI
 import Combine
 import AudioToolbox
@@ -2096,7 +2097,8 @@ struct Triangle: Shape {
         }
     }
 }
-//game2 adj
+
+//CONTERNT VIEW 
 struct ContentView: View {
 
     @StateObject private var tracker = MotionTracker()
@@ -2210,10 +2212,6 @@ struct ContentView: View {
 
             game.updateHand(selectedWrist)
 
-            game.update(deltaTime: 0.05)
-        }
-    }
-}
             game.update(deltaTime: 0.05)
         }
     }
